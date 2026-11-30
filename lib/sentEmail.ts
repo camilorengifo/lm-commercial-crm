@@ -148,6 +148,65 @@ export function publicActivityNotes(notes: string | null | undefined): string | 
   return read.meta ? read.body || null : notes;
 }
 
+const INTERNAL_DRAFT_HEADINGS = new Set([
+  "subject alternatives",
+  "suggested next step",
+  "relationship context",
+  "commercial intelligence summary",
+  "commercial recommendation",
+  "market insight",
+  "pattern in the crm",
+  "discovery questions",
+  "recorded quote",
+  "objection handling",
+  "last recorded contact",
+  "email draft",
+]);
+
+function isInternalDraftHeading(line: string): boolean {
+  return INTERNAL_DRAFT_HEADINGS.has(line.trim().toLowerCase());
+}
+
+export function sentEmailBody(text: string): string {
+  const withoutSubjectLine = text
+    .replace(/\r\n/g, "\n")
+    .trim()
+    .replace(/^(?:subject|asunto)\s*:\s*.*(?:\n|$)/i, "")
+    .trim();
+  if (!withoutSubjectLine) return "";
+
+  const lines = withoutSubjectLine.split("\n");
+  if (!lines.some((line) => isInternalDraftHeading(line))) {
+    return withoutSubjectLine;
+  }
+
+  const emailHeading = lines.findIndex(
+    (line) => line.trim().toLowerCase() === "email draft",
+  );
+  if (emailHeading >= 0) {
+    const rest = lines.slice(emailHeading + 1);
+    const end = rest.findIndex((line) => isInternalDraftHeading(line));
+    return rest.slice(0, end >= 0 ? end : rest.length).join("\n").trim();
+  }
+
+  const kept: string[] = [];
+  let skippingSubjectList = false;
+  for (const line of lines) {
+    const heading = line.trim().toLowerCase();
+    if (heading === "subject alternatives") {
+      skippingSubjectList = true;
+      continue;
+    }
+    if (isInternalDraftHeading(line)) break;
+    if (skippingSubjectList) {
+      if (line.trim() === "" || /^\d+\.\s+/.test(line.trim())) continue;
+      skippingSubjectList = false;
+    }
+    kept.push(line);
+  }
+  return kept.join("\n").trim();
+}
+
 function hashMaterial(value: string): string {
   const seeds = [0x811c9dc5, 0x811c9dc5 ^ 0x01000193, 0x9e3779b9, 0x85ebca6b];
   return seeds

@@ -37,7 +37,7 @@ import { resolveOutreachTone } from "@/lib/outreachTone";
 import { companyDraftKey, usePersistentDraft } from "@/lib/usePersistentDraft";
 import { supabase } from "@/lib/supabaseClient";
 import { loadRelationshipHistory, recordConfirmedSentEmail } from "@/lib/sentEmailClient";
-import { sentEmailCreationKey } from "@/lib/sentEmail";
+import { sentEmailBody, sentEmailCreationKey } from "@/lib/sentEmail";
 import {
   recommendRelationshipFollowUp,
   relationshipActionLabel,
@@ -353,9 +353,30 @@ export function AiOutreachAssistantSection({
     }
   }
 
+  function chosenSubject(state: AiOutreachDraftState = form): string {
+    const subjects = state.editedSubjects ?? [];
+    const current = (state.confirmSubject ?? "").trim();
+    if (current) return current;
+    return (subjects[0] ?? "").trim();
+  }
+
+  function chosenSubjectIndex(state: AiOutreachDraftState = form): number {
+    const subjects = state.editedSubjects ?? [];
+    const current = (state.confirmSubject ?? "").trim();
+    const found = subjects.findIndex((subject) => subject.trim() === current);
+    return found >= 0 ? found : 0;
+  }
+
+  function visibleEmailBody(state: AiOutreachDraftState = form): string {
+    if (state.editedEmail) return state.editedEmail;
+    if (state.confirmBody) return sentEmailBody(state.confirmBody);
+    if (state.draft?.emailDraft) return state.draft.emailDraft;
+    return sentEmailBody(state.editedFullDraft || state.draft?.fullDraft || "");
+  }
+
   function confirmedEmailFields(state: AiOutreachDraftState = form) {
-    const subject = applyCommercialBrand(state.confirmSubject ?? "").trim() || "(No subject)";
-    const body = applyCommercialBrand(state.confirmBody ?? "").trim();
+    const subject = applyCommercialBrand(chosenSubject(state)).trim() || "(No subject)";
+    const body = applyCommercialBrand(sentEmailBody(visibleEmailBody(state))).trim();
     return { subject, body };
   }
 
@@ -826,27 +847,6 @@ export function AiOutreachAssistantSection({
             </div>
           )}
 
-          {emailSelected && (form.editedSubjects ?? []).length > 0 && (
-            <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-4">
-              <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-                Subject alternatives
-              </p>
-              {(form.editedSubjects ?? []).map((subject, index) => (
-                <input
-                  key={`subject-${index}`}
-                  value={applyCommercialBrand(subject)}
-                  onChange={(event) => {
-                    const editedSubjects = [...(form.editedSubjects ?? [])];
-                    editedSubjects[index] = event.target.value;
-                    setForm((prev) => ({ ...prev, editedSubjects }));
-                  }}
-                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200"
-                  aria-label={`Subject alternative ${index + 1}`}
-                />
-              ))}
-            </div>
-          )}
-
           {!technicalSelected && (
             <div className="space-y-4 rounded-lg border border-zinc-200 bg-zinc-50 p-4">
               {(Array.isArray(form.draft.sections) ? form.draft.sections : []).map((section) => (
@@ -864,6 +864,28 @@ export function AiOutreachAssistantSection({
 
           {technicalSelected ? (
             <div className="space-y-4">
+              {emailSelected && (
+                <SubjectChoice
+                  subjects={form.editedSubjects ?? []}
+                  selectedIndex={chosenSubjectIndex()}
+                  customSubject={chosenSubject()}
+                  onSelect={(index) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      confirmSubject: (prev.editedSubjects ?? [])[index] ?? "",
+                    }))
+                  }
+                  onEditSelected={(value) =>
+                    setForm((prev) => {
+                      const editedSubjects = [...(prev.editedSubjects ?? [])];
+                      const index = chosenSubjectIndex(prev);
+                      if (editedSubjects.length === 0) editedSubjects.push(value);
+                      else editedSubjects[index] = value;
+                      return { ...prev, editedSubjects, confirmSubject: value };
+                    })
+                  }
+                />
+              )}
               {(
                 [
                   ["editedSummary", "Commercial intelligence summary", form.editedSummary],
@@ -894,6 +916,28 @@ export function AiOutreachAssistantSection({
             </div>
           ) : (
             <div className="rounded-lg border border-zinc-200 bg-white p-4">
+              {emailSelected && (
+                <SubjectChoice
+                  subjects={form.editedSubjects ?? []}
+                  selectedIndex={chosenSubjectIndex()}
+                  customSubject={chosenSubject()}
+                  onSelect={(index) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      confirmSubject: (prev.editedSubjects ?? [])[index] ?? "",
+                    }))
+                  }
+                  onEditSelected={(value) =>
+                    setForm((prev) => {
+                      const editedSubjects = [...(prev.editedSubjects ?? [])];
+                      const index = chosenSubjectIndex(prev);
+                      if (editedSubjects.length === 0) editedSubjects.push(value);
+                      else editedSubjects[index] = value;
+                      return { ...prev, editedSubjects, confirmSubject: value };
+                    })
+                  }
+                />
+              )}
               <label
                 htmlFor="outreach-edited-draft"
                 className="text-xs font-medium uppercase tracking-wide text-zinc-500"
@@ -903,30 +947,37 @@ export function AiOutreachAssistantSection({
               <textarea
                 id="outreach-edited-draft"
                 rows={12}
-                value={applyCommercialBrand(form.editedFullDraft ?? "")}
-                onChange={(event) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    editedFullDraft: event.target.value,
-                  }))
-                }
-                className="mt-2 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200"
+                value={applyCommercialBrand(
+                  emailSelected ? visibleEmailBody() : (form.editedFullDraft ?? ""),
+                )}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setForm((prev) =>
+                    emailSelected
+                      ? { ...prev, editedEmail: value, confirmBody: value }
+                      : { ...prev, editedFullDraft: value },
+                  );
+                }}
+                className="mt-2 max-h-80 w-full overflow-y-auto rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200"
               />
+              {emailSelected && (
+                <EmailSentButton
+                  saving={savingEmail}
+                  recorded={savedSendKey !== null && savedSendKey === confirmedEmailKey()}
+                  disabled={!visibleEmailBody().trim()}
+                  onConfirm={() => {
+                    void handleEmailSent();
+                  }}
+                />
+              )}
             </div>
           )}
 
-          {emailSelected && (
-            <ConfirmedEmailPanel
-              subject={form.confirmSubject ?? ""}
-              body={form.confirmBody ?? ""}
+          {technicalSelected && emailSelected && (
+            <EmailSentButton
               saving={savingEmail}
               recorded={savedSendKey !== null && savedSendKey === confirmedEmailKey()}
-              onSubject={(value) =>
-                setForm((prev) => ({ ...prev, confirmSubject: value }))
-              }
-              onBody={(value) =>
-                setForm((prev) => ({ ...prev, confirmBody: value }))
-              }
+              disabled={!visibleEmailBody().trim()}
               onConfirm={() => {
                 void handleEmailSent();
               }}
@@ -1016,67 +1067,80 @@ function RelationshipRecommendationNotice({
   );
 }
 
-function ConfirmedEmailPanel({
-  subject,
-  body,
+function SubjectChoice({
+  subjects,
+  selectedIndex,
+  customSubject,
+  onSelect,
+  onEditSelected,
+}: {
+  subjects: string[];
+  selectedIndex: number;
+  customSubject: string;
+  onSelect: (index: number) => void;
+  onEditSelected: (value: string) => void;
+}) {
+  const choices = subjects.length > 0 ? subjects : [customSubject];
+  return (
+    <fieldset className="mb-4 space-y-2">
+      <legend className="text-xs font-medium uppercase tracking-wide text-zinc-500">
+        Subject
+      </legend>
+      {choices.map((subject, index) => {
+        const selected = index === selectedIndex || (subjects.length === 0 && index === 0);
+        return (
+          <label key={`subject-choice-${index}`} className="flex items-center gap-2">
+            <input
+              type="radio"
+              name="sent-email-subject-choice"
+              checked={selected}
+              onChange={() => onSelect(index)}
+            />
+            {selected ? (
+              <input
+                value={applyCommercialBrand(subjects.length === 0 ? customSubject : subject)}
+                onChange={(event) => onEditSelected(event.target.value)}
+                aria-label="Selected email subject"
+                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200"
+              />
+            ) : (
+              <span className="text-sm text-zinc-800">{applyCommercialBrand(subject)}</span>
+            )}
+          </label>
+        );
+      })}
+    </fieldset>
+  );
+}
+
+function EmailSentButton({
   saving,
   recorded,
-  onSubject,
-  onBody,
+  disabled,
   onConfirm,
 }: {
-  subject: string;
-  body: string;
   saving: boolean;
   recorded: boolean;
-  onSubject: (value: string) => void;
-  onBody: (value: string) => void;
+  disabled: boolean;
   onConfirm: () => void;
 }) {
   return (
-    <div className="rounded-lg border border-zinc-300 bg-white p-4">
-      <h3 className="text-sm font-semibold text-zinc-900">Email you sent from Outlook</h3>
-      <p className="mt-1 text-sm text-zinc-600">
-        One click records this subject and body on the company timeline. Edit them first if you changed the message in Outlook. The CRM does not send the email.
-      </p>
-      <div className="mt-3">
-        <label htmlFor="sent-email-subject" className="mb-1.5 block text-sm font-medium text-zinc-700">
-          Subject
-        </label>
-        <input
-          id="sent-email-subject"
-          type="text"
-          value={applyCommercialBrand(subject)}
-          onChange={(event) => onSubject(event.target.value)}
-          disabled={saving}
-          className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 disabled:bg-zinc-50"
-        />
-      </div>
-      <div className="mt-3">
-        <label htmlFor="sent-email-body" className="mb-1.5 block text-sm font-medium text-zinc-700">
-          Body
-        </label>
-        <textarea
-          id="sent-email-body"
-          rows={8}
-          value={applyCommercialBrand(body)}
-          onChange={(event) => onBody(event.target.value)}
-          disabled={saving}
-          className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 disabled:bg-zinc-50"
-        />
-      </div>
+    <div className="mt-3 border-t border-zinc-100 pt-3">
       <button
         type="button"
         onClick={onConfirm}
-        disabled={saving || recorded || !body.trim()}
+        disabled={saving || recorded || disabled}
         className={
           recorded
-            ? "mt-3 inline-flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800"
-            : "mt-3 inline-flex items-center justify-center rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
+            ? "inline-flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800"
+            : "inline-flex items-center justify-center rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
         }
       >
         {saving ? "Saving..." : recorded ? "Email sent" : "Email Sent"}
       </button>
+      <p className="mt-2 text-sm text-zinc-600">
+        Records the selected subject and this email on the company timeline. Edit them first if Outlook differs. The CRM does not send the email.
+      </p>
       {recorded && (
         <p className="mt-2 text-sm text-emerald-800" role="status">
           Email sent. It is on the timeline as sent, with no response recorded.

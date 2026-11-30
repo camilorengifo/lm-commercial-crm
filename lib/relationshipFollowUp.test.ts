@@ -11,6 +11,7 @@ import {
   packSentEmailNotes,
   publicActivityNotes,
   readSentEmailNotes,
+  sentEmailBody,
   sentEmailCreationKey,
   sentEmailStatusLabel,
   validateEmailResponse,
@@ -301,6 +302,26 @@ assert.equal(unpacked.meta?.outreachType, "Relationship Follow-up");
 assert.equal(unpacked.meta?.responseKind, null);
 assert.equal(publicActivityNotes(packed), "Hello from Outlook.");
 assert.doesNotMatch(publicActivityNotes(packed) ?? "", /lm-sent-email/);
+
+const fullDraft = [
+  "Subject alternatives",
+  "1. Freight I can quote",
+  "2. A backup quote",
+  "",
+  "Email draft",
+  "Hello,",
+  "",
+  "I can quote the next shipment.",
+  "",
+  "Suggested next step",
+  "Call them to confirm the lane.",
+].join("\n");
+assert.equal(
+  sentEmailBody(fullDraft),
+  "Hello,\n\nI can quote the next shipment.",
+);
+assert.equal(sentEmailBody("Subject: Freight I can quote\n\nHello from Outlook."), "Hello from Outlook.");
+assert.doesNotMatch(sentEmailBody(fullDraft), /Subject alternatives|Suggested next step|Call them/i);
 
 const withReply = packSentEmailNotes("Hello from Outlook.", {
   outreachType: "Relationship Follow-up",
