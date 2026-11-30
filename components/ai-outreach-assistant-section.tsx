@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchOutreachDraft,
   saveOutreachFeedback,
@@ -36,6 +36,13 @@ import {
 import { resolveOutreachTone } from "@/lib/outreachTone";
 import { companyDraftKey, usePersistentDraft } from "@/lib/usePersistentDraft";
 import { supabase } from "@/lib/supabaseClient";
+import { loadRelationshipHistory, recordConfirmedSentEmail } from "@/lib/sentEmailClient";
+import { sentEmailCreationKey } from "@/lib/sentEmail";
+import {
+  recommendRelationshipFollowUp,
+  relationshipActionLabel,
+  type RelationshipRecommendation,
+} from "@/lib/relationshipFollowUp";
 
 const DEFAULT_OUTREACH_TYPE: OutreachType = "Call Script";
 const DEFAULT_TONE: OutreachTone = "Professional";
@@ -55,6 +62,8 @@ interface AiOutreachDraftState {
   editedRecommendation: string;
   editedEmail: string;
   editedNextStep: string;
+  confirmSubject: string;
+  confirmBody: string;
 }
 
 function emptyOutreachDraft(): AiOutreachDraftState {
@@ -73,6 +82,8 @@ function emptyOutreachDraft(): AiOutreachDraftState {
     editedRecommendation: "",
     editedEmail: "",
     editedNextStep: "",
+    confirmSubject: "",
+    confirmBody: "",
   };
 }
 
@@ -116,6 +127,7 @@ export function AiOutreachAssistantSection({
   viewerUserId,
   isAdmin = false,
   onActivitySaved,
+  historyRefreshKey = 0,
 }: {
   companyId: string;
   companyName: string;
@@ -123,6 +135,7 @@ export function AiOutreachAssistantSection({
   viewerUserId: string;
   isAdmin?: boolean;
   onActivitySaved?: () => void;
+  historyRefreshKey?: number;
 }) {
   const [contacts, setContacts] = useState<ContactOption[]>([]);
   const [contactsLoading, setContactsLoading] = useState(true);
@@ -140,11 +153,17 @@ export function AiOutreachAssistantSection({
 
   const [loading, setLoading] = useState(false);
   const [savingActivity, setSavingActivity] = useState(false);
+  const [savingEmail, setSavingEmail] = useState(false);
+  const [savedSendKey, setSavedSendKey] = useState<string | null>(null);
   const [copySuccess, setCopySuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [savingFeedback, setSavingFeedback] = useState(false);
+  const [recommendation, setRecommendation] = useState<RelationshipRecommendation | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const sendingRef = useRef(false);
 
   const scopedUserId = isAdmin ? ownerUserId : viewerUserId;
 
@@ -189,6 +208,23 @@ export function AiOutreachAssistantSection({
     setForm((current) => correctOutreachSenderContent(current));
   }, [draftHydrated, draftKey, setForm]);
 
+  useEffect(() => {
+    if (!draftHydrated || !form.draft) return;
+    if ((form.confirmBody ?? "").trim() || (form.confirmSubject ?? "").trim()) return;
+    setForm((current) => {
+      if (!current.draft) return current;
+      if ((current.confirmBody ?? "").trim() || (current.confirmSubject ?? "").trim()) {
+        return current;
+      }
+      return {
+        ...current,
+        confirmSubject: current.draft.subjectLine || current.editedSubjects?.[0] || "",
+        confirmBody:
+          current.draft.emailDraft || current.editedEmail || current.editedFullDraft || "",
+      };
+    });
+  }, [draftHydrated, form.draft, form.confirmBody, form.confirmSubject, setForm]);
+
   async function generateDraft() {
     setLoading(true);
     setError(null);
@@ -228,6 +264,9 @@ export function AiOutreachAssistantSection({
         editedEmail: data.draft.emailDraft ?? data.draft.fullDraft,
         editedNextStep: data.draft.suggestedNextStep ?? "",
         editedFullDraft: data.draft.fullDraft,
+        confirmSubject:
+          data.draft.subjectLine || data.draft.subjectAlternatives?.[0] || "",
+        confirmBody: data.draft.emailDraft || data.draft.fullDraft || "",
       });
       return {
         ...nextForm,
@@ -240,6 +279,49 @@ export function AiOutreachAssistantSection({
     setFeedbackMessage(null);
     setLoading(false);
   }
+
+  useEffect(() => {
+    if (form.outreachType !== "Relationship Follow-up") {
+      setRecommendation(null);
+      setHistoryError(null);
+      setHistoryLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setHistoryLoading(true);
+    setHistoryError(null);
+
+    loadRelationshipHistory({ companyId, userId: scopedUserId }).then((result) => {
+      if (cancelled) return;
+      setHistoryLoading(false);
+      if (result.error) {
+        setRecommendation(null);
+        setHistoryError(result.error);
+        return;
+      }
+      const selected = contacts.find((contact) => contact.id === form.contactId);
+      setRecommendation(
+        recommendRelationshipFollowUp({
+          history: result.history,
+          selectedContactId: form.contactId.trim() || null,
+          selectedContactName: selected ? formatContactName(selected) : null,
+          now: new Date(),
+        }),
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    companyId,
+    scopedUserId,
+    form.outreachType,
+    form.contactId,
+    contacts,
+    historyRefreshKey,
+  ]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -269,6 +351,61 @@ export function AiOutreachAssistantSection({
     } catch {
       setError("Unable to copy to clipboard. Please copy the text manually.");
     }
+  }
+
+  function confirmedEmailFields(state: AiOutreachDraftState = form) {
+    const subject = applyCommercialBrand(state.confirmSubject ?? "").trim() || "(No subject)";
+    const body = applyCommercialBrand(state.confirmBody ?? "").trim();
+    return { subject, body };
+  }
+
+  function confirmedEmailKey(state: AiOutreachDraftState = form): string | null {
+    const { subject, body } = confirmedEmailFields(state);
+    if (!body) return null;
+    return sentEmailCreationKey({
+      companyId,
+      contactId: state.contactId.trim() || null,
+      subject,
+      body,
+    });
+  }
+
+  async function handleEmailSent() {
+    if (sendingRef.current) return;
+    const { subject, body } = confirmedEmailFields();
+    const key = confirmedEmailKey();
+    if (!key) {
+      setError("Add the email body you sent, then confirm.");
+      setSaveMessage(null);
+      return;
+    }
+    if (key === savedSendKey) return;
+
+    sendingRef.current = true;
+    setSavingEmail(true);
+    setError(null);
+    setSaveMessage(null);
+
+    const result = await recordConfirmedSentEmail({
+      userId: scopedUserId,
+      companyId,
+      contactId: form.contactId.trim() || null,
+      subject,
+      body,
+      outreachType: form.outreachType,
+    });
+
+    sendingRef.current = false;
+    setSavingEmail(false);
+
+    if (result.error) {
+      setError(formatSupabaseError(result.error));
+      return;
+    }
+
+    setSavedSendKey(key);
+    setSaveMessage("Email sent");
+    onActivitySaved?.();
   }
 
   async function handleSaveAsActivity() {
@@ -351,6 +488,15 @@ export function AiOutreachAssistantSection({
     setFeedbackMessage(
       "Rating saved for this company. The next draft will take it into account. The model is not retrained.",
     );
+  }
+
+  function openCallScript() {
+    if (!recommendation?.callObjective) return;
+    setForm((prev) => ({
+      ...prev,
+      outreachType: "Call Script",
+      goal: recommendation.callObjective ?? prev.goal,
+    }));
   }
 
   const technicalSelected = form.outreachType === "Technical Follow-up";
@@ -512,6 +658,15 @@ export function AiOutreachAssistantSection({
             />
           </div>
         </div>
+
+        {form.outreachType === "Relationship Follow-up" && (
+          <RelationshipRecommendationNotice
+            loading={historyLoading}
+            error={historyError}
+            recommendation={recommendation}
+            onOpenCallScript={openCallScript}
+          />
+        )}
 
         <div className="flex flex-wrap gap-2">
           <button
@@ -760,6 +915,24 @@ export function AiOutreachAssistantSection({
             </div>
           )}
 
+          {emailSelected && (
+            <ConfirmedEmailPanel
+              subject={form.confirmSubject ?? ""}
+              body={form.confirmBody ?? ""}
+              saving={savingEmail}
+              recorded={savedSendKey !== null && savedSendKey === confirmedEmailKey()}
+              onSubject={(value) =>
+                setForm((prev) => ({ ...prev, confirmSubject: value }))
+              }
+              onBody={(value) =>
+                setForm((prev) => ({ ...prev, confirmBody: value }))
+              }
+              onConfirm={() => {
+                void handleEmailSent();
+              }}
+            />
+          )}
+
           <div className="rounded-lg border border-zinc-200 bg-white p-4">
             <p className="text-sm font-medium text-zinc-900">Rate this recommendation</p>
             <p className="mt-1 text-xs text-zinc-500">
@@ -787,5 +960,128 @@ export function AiOutreachAssistantSection({
         </div>
       )}
     </section>
+  );
+}
+
+function RelationshipRecommendationNotice({
+  loading,
+  error,
+  recommendation,
+  onOpenCallScript,
+}: {
+  loading: boolean;
+  error: string | null;
+  recommendation: RelationshipRecommendation | null;
+  onOpenCallScript: () => void;
+}) {
+  return (
+    <div className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-3">
+      <p className="text-sm font-medium text-sky-950">Next step</p>
+      {loading && (
+        <p className="mt-1 text-sm text-sky-900">
+          Checking sent emails, replies, calls, notes, and commitments...
+        </p>
+      )}
+      {!loading && error && (
+        <p className="mt-1 text-sm text-sky-900">
+          Recorded history could not be loaded, so no recommendation is shown.
+        </p>
+      )}
+      {!loading && !error && recommendation && (
+        <>
+          <p className="mt-1 text-sm font-semibold text-sky-950">
+            {relationshipActionLabel(recommendation)}
+          </p>
+          <p className="mt-1 text-sm text-sky-950">{recommendation.reason}</p>
+          {recommendation.callObjective && (
+            <p className="mt-2 text-sm text-sky-900">
+              Call objective: {recommendation.callObjective}
+            </p>
+          )}
+          {recommendation.callObjective && (
+            <button
+              type="button"
+              onClick={onOpenCallScript}
+              className="mt-3 inline-flex items-center justify-center rounded-lg border border-sky-300 bg-white px-3 py-2 text-sm font-medium text-sky-950 transition hover:bg-sky-100"
+            >
+              Open call script
+            </button>
+          )}
+        </>
+      )}
+      <p className="mt-2 text-xs text-sky-800">
+        This is a suggestion. You decide what to do. Nothing is sent, and no follow-up is completed or rescheduled.
+      </p>
+    </div>
+  );
+}
+
+function ConfirmedEmailPanel({
+  subject,
+  body,
+  saving,
+  recorded,
+  onSubject,
+  onBody,
+  onConfirm,
+}: {
+  subject: string;
+  body: string;
+  saving: boolean;
+  recorded: boolean;
+  onSubject: (value: string) => void;
+  onBody: (value: string) => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="rounded-lg border border-zinc-300 bg-white p-4">
+      <h3 className="text-sm font-semibold text-zinc-900">Email you sent from Outlook</h3>
+      <p className="mt-1 text-sm text-zinc-600">
+        One click records this subject and body on the company timeline. Edit them first if you changed the message in Outlook. The CRM does not send the email.
+      </p>
+      <div className="mt-3">
+        <label htmlFor="sent-email-subject" className="mb-1.5 block text-sm font-medium text-zinc-700">
+          Subject
+        </label>
+        <input
+          id="sent-email-subject"
+          type="text"
+          value={applyCommercialBrand(subject)}
+          onChange={(event) => onSubject(event.target.value)}
+          disabled={saving}
+          className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 disabled:bg-zinc-50"
+        />
+      </div>
+      <div className="mt-3">
+        <label htmlFor="sent-email-body" className="mb-1.5 block text-sm font-medium text-zinc-700">
+          Body
+        </label>
+        <textarea
+          id="sent-email-body"
+          rows={8}
+          value={applyCommercialBrand(body)}
+          onChange={(event) => onBody(event.target.value)}
+          disabled={saving}
+          className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 disabled:bg-zinc-50"
+        />
+      </div>
+      <button
+        type="button"
+        onClick={onConfirm}
+        disabled={saving || recorded || !body.trim()}
+        className={
+          recorded
+            ? "mt-3 inline-flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800"
+            : "mt-3 inline-flex items-center justify-center rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
+        }
+      >
+        {saving ? "Saving..." : recorded ? "Email sent" : "Email Sent"}
+      </button>
+      {recorded && (
+        <p className="mt-2 text-sm text-emerald-800" role="status">
+          Email sent. It is on the timeline as sent, with no response recorded.
+        </p>
+      )}
+    </div>
   );
 }

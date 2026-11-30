@@ -27,6 +27,13 @@ import {
   deleteCommercialActivity,
   updateCommercialActivity,
 } from "@/lib/activityEditClient";
+import { recordEmailResponse } from "@/lib/sentEmailClient";
+import {
+  displayedResponseKind,
+  packSentEmailNotes,
+  sentEmailStatusLabel,
+  type EmailResponseKind,
+} from "@/lib/sentEmail";
 
 export function CompanyChronologySection({
   companyId,
@@ -38,11 +45,13 @@ export function CompanyChronologySection({
   followUpsOnly = false,
   onShowAllActivities,
   onCompanyUpdated,
+  onHistoryChanged,
 }: {
   companyId: string;
   userId: string;
   viewerUserId: string;
   onCompanyUpdated?: () => void | Promise<void>;
+  onHistoryChanged?: () => void;
   externalRefreshKey?: number;
   canManage?: boolean;
   isAdmin?: boolean;
@@ -66,6 +75,13 @@ export function CompanyChronologySection({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const savingRef = useRef(false);
   const deletingRef = useRef(false);
+  const responseRef = useRef(false);
+  const [responseActivityId, setResponseActivityId] = useState<string | null>(null);
+  const [responseKind, setResponseKind] = useState<EmailResponseKind | "">("");
+  const [responseText, setResponseText] = useState("");
+  const [responseAt, setResponseAt] = useState("");
+  const [responseError, setResponseError] = useState<string | null>(null);
+  const [savingResponse, setSavingResponse] = useState(false);
 
   const fetchActivities = useCallback(async () => {
     const { data, error } = await fetchCommercialTimelineActivities({
@@ -106,6 +122,8 @@ export function CompanyChronologySection({
     setSaveMessage(null);
     setPendingDelete(null);
     setDeleteError(null);
+    setResponseActivityId(null);
+    setResponseError(null);
   }, [companyId]);
 
   useEffect(() => {
@@ -145,6 +163,8 @@ export function CompanyChronologySection({
       notes: activity.notes ?? "",
       activityType: activity.activity_type,
     });
+    setResponseActivityId(null);
+    setResponseError(null);
   }
 
   async function handleSave(event: FormEvent<HTMLFormElement>) {
@@ -186,7 +206,17 @@ export function CompanyChronologySection({
       const result = await updateCommercialActivity({
         activityId: activity.id,
         companyId,
-        draft,
+        draft: activity.sentEmailStoredInNotes
+          ? {
+              ...draft,
+              notes: packSentEmailNotes(draft.notes, {
+                outreachType: activity.confirmed_outreach_type,
+                responseKind: activity.email_response_kind,
+                responseText: activity.email_response_text,
+                responseAt: activity.email_response_at,
+              }),
+            }
+          : draft,
       });
 
       if (result.error) {
@@ -254,6 +284,7 @@ export function CompanyChronologySection({
       setPendingDelete(null);
       setSaveMessage(result.message ?? ACTIVITY_DELETED_MESSAGE);
       await refreshAll();
+      onHistoryChanged?.();
       try {
         await onCompanyUpdated?.();
       } catch {
@@ -263,6 +294,64 @@ export function CompanyChronologySection({
     } finally {
       deletingRef.current = false;
       setDeleting(false);
+    }
+  }
+
+  function openResponse(activity: CommercialTimelineActivity) {
+    if (savingRef.current || deletingRef.current || responseRef.current) return;
+    setSaveMessage(null);
+    setResponseError(null);
+    setResponseActivityId(activity.id);
+    setResponseKind(
+      activity.email_response_kind === "client_reply" ||
+        activity.email_response_kind === "broker_result"
+        ? activity.email_response_kind
+        : "",
+    );
+    setResponseText(activity.email_response_text ?? "");
+    setResponseAt(toDateTimeLocalValue(activity.email_response_at ?? new Date().toISOString()));
+  }
+
+  function closeResponse() {
+    if (responseRef.current) return;
+    setResponseActivityId(null);
+    setResponseError(null);
+  }
+
+  async function saveResponse(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (responseRef.current || !responseActivityId || !responseKind) {
+      if (!responseKind) {
+        setResponseError("Choose whether this is a customer response or your own result.");
+      }
+      return;
+    }
+    responseRef.current = true;
+    setSavingResponse(true);
+    setResponseError(null);
+    try {
+      const result = await recordEmailResponse({
+        activityId: responseActivityId,
+        companyId,
+        kind: responseKind,
+        text: responseText,
+        respondedAt: new Date(responseAt).toISOString(),
+      });
+      if (result.error) {
+        setResponseError(result.error);
+        return;
+      }
+      setResponseActivityId(null);
+      setSaveMessage(
+        responseKind === "client_reply"
+          ? "Customer response saved on the original email."
+          : "Broker result saved on the original email. It is not a customer reply.",
+      );
+      await refreshAll();
+      onHistoryChanged?.();
+    } finally {
+      responseRef.current = false;
+      setSavingResponse(false);
     }
   }
 
@@ -362,10 +451,24 @@ export function CompanyChronologySection({
                       activity={activity}
                       editable={editable}
                       deletable={deletable}
-                      disabled={saving || deleting || pendingDelete !== null}
+                      disabled={saving || deleting || savingResponse || pendingDelete !== null}
                       showFollowUpFields={followUpsOnly}
+                      responseOpen={responseActivityId === activity.id}
+                      responseKind={responseKind}
+                      responseText={responseText}
+                      responseAt={responseAt}
+                      responseError={responseError}
+                      savingResponse={savingResponse}
                       onEdit={() => startEditing(activity)}
                       onDelete={() => requestDelete(activity)}
+                      onOpenResponse={() => openResponse(activity)}
+                      onCloseResponse={closeResponse}
+                      onResponseKind={setResponseKind}
+                      onResponseText={setResponseText}
+                      onResponseAt={setResponseAt}
+                      onSaveResponse={(event) => {
+                        void saveResponse(event);
+                      }}
                     />
                   )}
                 </div>
@@ -395,16 +498,40 @@ function ActivitySummary({
   deletable,
   disabled,
   showFollowUpFields = false,
+  responseOpen,
+  responseKind,
+  responseText,
+  responseAt,
+  responseError,
+  savingResponse,
   onEdit,
   onDelete,
+  onOpenResponse,
+  onCloseResponse,
+  onResponseKind,
+  onResponseText,
+  onResponseAt,
+  onSaveResponse,
 }: {
   activity: CommercialTimelineActivity;
   editable: boolean;
   deletable: boolean;
   disabled: boolean;
   showFollowUpFields?: boolean;
+  responseOpen: boolean;
+  responseKind: EmailResponseKind | "";
+  responseText: string;
+  responseAt: string;
+  responseError: string | null;
+  savingResponse: boolean;
   onEdit: () => void;
   onDelete: () => void;
+  onOpenResponse: () => void;
+  onCloseResponse: () => void;
+  onResponseKind: (kind: EmailResponseKind) => void;
+  onResponseText: (value: string) => void;
+  onResponseAt: (value: string) => void;
+  onSaveResponse: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   return (
     <div className="min-w-0 space-y-2">
@@ -481,6 +608,26 @@ function ActivitySummary({
         )
       )}
 
+      {activity.confirmed_outreach_type && (
+        <SentEmailResponse
+          activity={activity}
+          editable={editable}
+          disabled={disabled}
+          responseOpen={responseOpen}
+          responseKind={responseKind}
+          responseText={responseText}
+          responseAt={responseAt}
+          responseError={responseError}
+          savingResponse={savingResponse}
+          onOpenResponse={onOpenResponse}
+          onCloseResponse={onCloseResponse}
+          onResponseKind={onResponseKind}
+          onResponseText={onResponseText}
+          onResponseAt={onResponseAt}
+          onSaveResponse={onSaveResponse}
+        />
+      )}
+
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-500">
         {activity.brokerEmail && <span>Broker: {activity.brokerEmail}</span>}
         {!showFollowUpFields && activity.contactName && (
@@ -504,6 +651,174 @@ function ActivitySummary({
           {activity.editedByEmail ? ` by ${activity.editedByEmail}` : ""} on{" "}
           {formatDateTime(activity.updated_at)}
         </p>
+      )}
+    </div>
+  );
+}
+
+function toDateTimeLocalValue(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function SentEmailResponse({
+  activity,
+  editable,
+  disabled,
+  responseOpen,
+  responseKind,
+  responseText,
+  responseAt,
+  responseError,
+  savingResponse,
+  onOpenResponse,
+  onCloseResponse,
+  onResponseKind,
+  onResponseText,
+  onResponseAt,
+  onSaveResponse,
+}: {
+  activity: CommercialTimelineActivity;
+  editable: boolean;
+  disabled: boolean;
+  responseOpen: boolean;
+  responseKind: EmailResponseKind | "";
+  responseText: string;
+  responseAt: string;
+  responseError: string | null;
+  savingResponse: boolean;
+  onOpenResponse: () => void;
+  onCloseResponse: () => void;
+  onResponseKind: (kind: EmailResponseKind) => void;
+  onResponseText: (value: string) => void;
+  onResponseAt: (value: string) => void;
+  onSaveResponse: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  const kind = displayedResponseKind(
+    activity.email_response_kind,
+    activity.email_response_text,
+  );
+  return (
+    <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2">
+      <p className="text-sm font-medium text-zinc-900">
+        {sentEmailStatusLabel({
+          responseKind: activity.email_response_kind,
+          responseText: activity.email_response_text,
+        })}
+      </p>
+      {!activity.contact_id && (
+        <p className="mt-1 text-xs text-zinc-500">Contact: No specific contact</p>
+      )}
+      {activity.email_response_text && (
+        <>
+          <p className="mt-1 text-xs text-zinc-500">
+            {kind === "client_reply"
+              ? "Customer response"
+              : "Your result. This is not a reply from the customer."}
+            {activity.email_response_at
+              ? ` · ${formatDateTime(activity.email_response_at)}`
+              : ""}
+          </p>
+          <p className="mt-1 whitespace-pre-wrap text-sm text-zinc-700">
+            {activity.email_response_text}
+          </p>
+        </>
+      )}
+      {editable && !responseOpen && (
+        <button
+          type="button"
+          onClick={onOpenResponse}
+          disabled={disabled}
+          className="mt-2 inline-flex items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          Add response or result
+        </button>
+      )}
+      {responseOpen && (
+        <form onSubmit={onSaveResponse} className="mt-3 space-y-3">
+          <p className="text-sm text-zinc-600">
+            Optional. Save this only when a response or a result exists. “I called and they did not answer” is your result, not a reply from the customer.
+          </p>
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium text-zinc-700">What happened?</legend>
+            <label className="flex items-center gap-2 text-sm text-zinc-800">
+              <input
+                type="radio"
+                name={`response-kind-${activity.id}`}
+                checked={responseKind === "client_reply"}
+                onChange={() => onResponseKind("client_reply")}
+                disabled={savingResponse}
+              />
+              Client response
+            </label>
+            <label className="flex items-center gap-2 text-sm text-zinc-800">
+              <input
+                type="radio"
+                name={`response-kind-${activity.id}`}
+                checked={responseKind === "broker_result"}
+                onChange={() => onResponseKind("broker_result")}
+                disabled={savingResponse}
+              />
+              Broker result
+            </label>
+          </fieldset>
+          <div>
+            <label
+              htmlFor={`response-text-${activity.id}`}
+              className="mb-1.5 block text-sm font-medium text-zinc-700"
+            >
+              Response or result
+            </label>
+            <textarea
+              id={`response-text-${activity.id}`}
+              rows={3}
+              value={responseText}
+              disabled={savingResponse}
+              onChange={(event) => onResponseText(event.target.value)}
+              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 disabled:bg-zinc-50"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`response-at-${activity.id}`}
+              className="mb-1.5 block text-sm font-medium text-zinc-700"
+            >
+              Date
+            </label>
+            <input
+              id={`response-at-${activity.id}`}
+              type="datetime-local"
+              value={responseAt}
+              disabled={savingResponse}
+              onChange={(event) => onResponseAt(event.target.value)}
+              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-200 disabled:bg-zinc-50"
+            />
+          </div>
+          {responseError && (
+            <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+              {responseError}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="submit"
+              disabled={savingResponse}
+              className="crm-btn-primary disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {savingResponse ? "Saving..." : "Save response"}
+            </button>
+            <button
+              type="button"
+              onClick={onCloseResponse}
+              disabled={savingResponse}
+              className="inline-flex items-center justify-center rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-60"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
       )}
     </div>
   );

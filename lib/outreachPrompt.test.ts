@@ -355,6 +355,8 @@ const spanishRelationship = buildOutreachUserPrompt(
   { language: "es" },
 );
 assert.match(spanishRelationship, /Relationship Follow-up/);
+assert.match(spanishRelationship, /main instruction/);
+assert.match(spanishRelationship, /same commercial request/);
 assert.match(spanishRelationship, /Language: Spanish/);
 assert.match(spanishRelationship, /Selected tone: Warm/);
 assert.match(spanishRelationship, /two or three short paragraphs/i);
@@ -402,6 +404,7 @@ const directEnglish = buildOutreachUserPrompt(
   { language: "en" },
 );
 assert.match(directEnglish, /Opportunity Development/);
+assert.doesNotMatch(directEnglish, /same commercial request/);
 assert.match(directEnglish, /Language: English/);
 assert.match(directEnglish, /Selected tone: Direct/);
 assert.match(directEnglish, /reach the proposal in the first paragraph/);

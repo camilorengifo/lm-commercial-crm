@@ -31,6 +31,11 @@ import {
 import { researchFreightMarket, type MarketResearchResult } from "@/lib/marketResearch";
 import { generateOutreachJson, getOutreachModel } from "@/lib/openaiServer";
 import { OUTREACH_PROMPT_CACHE_KEY, OUTREACH_REASONING_EFFORT } from "@/lib/outreachModel";
+import { fetchRelationshipHistory } from "@/lib/relationshipHistory";
+import {
+  describeRelationshipHistory,
+  recommendRelationshipFollowUp,
+} from "@/lib/relationshipFollowUp";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -162,11 +167,42 @@ export async function POST(request: Request) {
       });
     }
 
+    let relationshipGuidance: string | null = null;
+    if (outreachType === "Relationship Follow-up") {
+      try {
+        const loaded = await fetchRelationshipHistory(supabase, {
+          companyId,
+          userId: access.dataOwnerUserId,
+        });
+        if (loaded.error) {
+          relationshipGuidance =
+            "Sent email history could not be read. Do not invent replies, lanes, needs, or agreements.";
+        } else {
+          const recommendation = recommendRelationshipFollowUp({
+            history: loaded.history,
+            selectedContactId: contactId,
+            selectedContactName: context.selectedContact?.name ?? null,
+            now: new Date(),
+          });
+          relationshipGuidance = describeRelationshipHistory({
+            history: loaded.history,
+            selectedContactId: contactId,
+            recommendation,
+          });
+        }
+      } catch {
+        relationshipGuidance =
+          "Sent email history could not be read. Do not invent replies, lanes, needs, or agreements.";
+      }
+    }
+
     const { data, error } = await generateOutreachJson<OutreachDraftResponse>({
       systemPrompt: OUTREACH_SYSTEM_PROMPT,
       userPrompt: buildOutreachUserPrompt(context, marketResearch, {
         language,
         sender: emailType ? { name: senderName, email: senderEmail } : undefined,
+        relationshipGuidance,
+        hasLanes: context.lanePatterns.length > 0,
       }),
       schemaName: "outreach_draft",
       schema: OUTREACH_DRAFT_JSON_SCHEMA,

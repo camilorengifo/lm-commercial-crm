@@ -12,6 +12,7 @@ import {
   OUTREACH_TONES,
   type OutreachTone,
 } from "./outreachTone.ts";
+import { relationshipFollowUpPromptBlock } from "./relationshipFollowUp.ts";
 import {
   applyCommercialBrand,
   applyCommercialBrandToDraft,
@@ -515,11 +516,13 @@ The reason for calling must come from a recorded lane, quote, follow-up, or note
 Follow the selected tone in the wording. Keep the script short enough to say live.
 subjectLine is null. subjectAlternatives is empty. emailDraft is null. marketInsight is null.`;
     case "Relationship Follow-up":
-      return `Objective: continue a real commercial relationship.
-Use a recorded interaction, open follow-up, quote, objection, or lane as the reason to reconnect.
+      return `Objective: continue a real commercial relationship from the recorded history.
+A lane is useful when one is on file. If no lane is recorded, write from the goal, the sent emails, the replies, the calls, and the notes. Do not invent a lane, a reply, a need, or an agreement.
+When a goal is written, it is the main instruction for the draft. Follow the selected language, tone, and, in Spanish, the tú or usted treatment the goal requests.
+Do not repeat the same offer or the same closing question as an email already sent with no recorded reply. "Any lanes I can quote?" and "Anything you'd like me to price?" are the same request. Resume something still pending, or take a different purpose the history supports.
 If the last note shows resistance or the account is quiet, nurture it instead of pushing for an award.
 Follow the selected tone for length and voice. Do not shorten Professional, Friendly, Direct, Warm, or Persistent but respectful into a brief check-in. Natural stays short only when that tone is selected.
-Do not send a generic check-in. If there is no recorded reason to write, say what is missing instead of inventing warmth.
+If there is no goal and no recorded reason to write, say what is missing instead of inventing warmth.
 sections must be: Relationship context, Email draft, Suggested next step.
 marketInsight is null.`;
     case "Technical Follow-up":
@@ -576,6 +579,8 @@ export function buildOutreachUserPrompt(
   options?: {
     language?: PostPresentationLanguage;
     sender?: { name: string | null; email: string | null } | null;
+    relationshipGuidance?: string | null;
+    hasLanes?: boolean;
   },
 ): string {
   const emailType = isEmailOutreachType(context.outreachType);
@@ -634,6 +639,16 @@ Selected contact: ${
 
 Strategy:
 ${outreachStrategy(context.outreachType)}
+${
+  context.outreachType === "Relationship Follow-up"
+    ? relationshipFollowUpPromptBlock({
+        goal: context.goal,
+        language,
+        hasLanes: options?.hasLanes ?? context.lanePatterns.length > 0,
+        guidance: options?.relationshipGuidance ?? null,
+      })
+    : ""
+}
 
 Subject rules for email drafts:
 - Write exactly 3 subject alternatives.

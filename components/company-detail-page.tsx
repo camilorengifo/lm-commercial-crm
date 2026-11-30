@@ -1050,6 +1050,9 @@ export function CompanyDetailPage() {
                     });
                   }
                 }}
+                onHistoryChanged={() => {
+                  setChronologyRefreshKey((key) => key + 1);
+                }}
               />
               </div>
               <div className="crm-workspace-toolbar">
@@ -1074,8 +1077,13 @@ export function CompanyDetailPage() {
                 viewerUserId={user.id}
                 isAdmin={isAdmin}
                 onActivitySaved={() => {
-                  refreshFollowUpSections();
+                  setFollowUpsRefreshKey((key) => key + 1);
+                  setChronologyRefreshKey((key) => key + 1);
+                  if (user && companyId && profile) {
+                    void fetchCompany(user.id, companyId, profile, { soft: true });
+                  }
                 }}
+                historyRefreshKey={chronologyRefreshKey}
               />
               </div>
             </div>

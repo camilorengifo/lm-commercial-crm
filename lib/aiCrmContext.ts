@@ -7,6 +7,7 @@ import {
 import { businessCalendarDate, getFollowUpBucket } from "@/lib/followUps";
 import { buildLanePatterns, type LanePattern } from "@/lib/laneIntelligence";
 import { fetchSuppressionIndex } from "@/lib/outreachSuppression";
+import { publicActivityNotes } from "@/lib/sentEmail";
 import {
   COMPANY_FOLLOW_UP_SUPPRESSED_MESSAGE,
   CONTACT_FOLLOW_UP_SUPPRESSED_MESSAGE,
@@ -636,7 +637,7 @@ export async function buildAccountCrmSummary(
       subject: activity.subject,
       activityAt:
         formatDateLabel(activity.activity_at) ?? activity.activity_at,
-      notes: activity.notes,
+      notes: publicActivityNotes(activity.notes),
     })),
     opportunities: visibleOpportunities.map(
       (opportunity) => ({
@@ -822,7 +823,7 @@ export async function buildOutreachCrmContext(
     type: activity.activity_type,
     subject: activity.subject,
     activityAt: formatDateLabel(activity.activity_at) ?? activity.activity_at,
-    notes: activity.notes,
+    notes: publicActivityNotes(activity.notes),
   }));
 
   const commercialTimeline = [
@@ -839,7 +840,7 @@ export async function buildOutreachCrmContext(
       kind: "activity" as const,
       status: activity.type,
       title: activity.subject,
-      notes: activity.notes,
+      notes: publicActivityNotes(activity.notes),
       occurredAt: activity.activityAt,
     })),
   ];
